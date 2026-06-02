@@ -241,4 +241,4 @@ python authorizer_test.py
 
 ## Autor
 
-Javier · [@rvarletabio](https://github.com/rvarletabio)
+[@rvarletabio](https://github.com/rvarletabio)

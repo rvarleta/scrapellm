@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  scrapellm - API serverless de web scraping potenciada por LLMs
+
+# Variables globales que aplican a todas las Lambdas.
+# En lugar de repetir estas configuraciones en cada funcion,
+# las definimos una vez aqui y todas las heredan.
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 2048
+    Environment:
+      Variables:
+        ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+        SCRAPER_API_KEY: !Ref ScraperApiKey
+        DYNAMODB_TABLE_JOBS: !Ref JobsTable
+        DYNAMODB_TABLE_API_KEYS: !Ref ApiKeysTable
+        S3_BUCKET_RESULTS: !Ref ResultsBucket
+        BEDROCK_MODEL_ID: claude-sonnet-4-5
+
+
+Parameters:
+  AnthropicApiKey:
+    Type: String
+    NoEcho: true
+    Description: API key de Anthropic
+  ScraperApiKey:
+    Type: String
+    NoEcho: true
+    Description: API key para autenticar requests
+    Default: dev-key-12345
+
+# Los recursos son los servicios de AWS que vamos a crear.
+Resources:
+
+  # ============================================================
+  # LAMBDA: Router / Handler principal
+  # Recibe las requests de API Gateway y ejecuta el scraper.
+  # ============================================================
+  RouterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: scrapellm-router
+      CodeUri: src/
+      Handler: router.handler.handler
+      Timeout: 60                  # El scraping puede tardar hasta 60s
+      Layers:
+        - !Ref PlaywrightLayer     # Adjuntamos el layer con Chrome
+      # Permisos que necesita esta Lambda para acceder a otros servicios AWS
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - S3CrudPolicy:
+            BucketName: !Ref ResultsBucket
+      # Definimos que esta Lambda se activa con requests HTTP
+      Events:
+        ScrapePOST:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ScrapellmApi
+            Path: /scrape
+            Method: POST
+            Auth:
+              ApiKeyRequired: true
+
+  # ============================================================
+  # API GATEWAY
+  # La puerta de entrada publica a nuestra API.
+  # ============================================================
+  ScrapellmApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: scrapellm-api
+      StageName: prod
+      Auth:
+        ApiKeyRequired: true
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          UsagePlanName: scrapellm-plan
+          ApiKeys:
+            - ApiKeyName: scrapellm-dev-key
+              Value: !Ref ScraperApiKey
+
+  # ============================================================
+  # LAMBDA LAYER: Playwright + Chromium
+  # Un layer es un ZIP con dependencias que se monta en Lambda.
+  # Chrome compilado para Amazon Linux pesa ~300MB, demasiado
+  # para incluirlo en el codigo de la funcion directamente.
+  # ============================================================
+  PlaywrightLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: playwright-chromium
+      ContentUri: layers/playwright/
+      CompatibleRuntimes:
+        - python3.12
+
+  # ============================================================
+  # DYNAMODB: Tabla de jobs
+  # Guarda el estado de los jobs asincronicos (crawl, agentic).
+  # ============================================================
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: scrapellm-jobs
+      BillingMode: PAY_PER_REQUEST   # Pagamos por uso, no por capacidad fija
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S           # S = String
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH              # HASH = clave primaria
+
+  # ============================================================
+  # DYNAMODB: Tabla de API keys
+  # Guarda las API keys de los usuarios con sus limites de uso.
+  # ============================================================
+  ApiKeysTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: scrapellm-api-keys
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: api_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: api_key
+          KeyType: HASH
+
+  # ============================================================
+  # S3: Bucket para resultados grandes
+  # Cuando un crawl termina con 500 registros, los guardamos
+  # aqui y le damos al usuario un link de descarga.
+  # ============================================================
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'scrapellm-results-${AWS::AccountId}'
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldResults
+            Status: Enabled
+            ExpirationInDays: 30    # Borramos resultados despues de 30 dias
+
+# Outputs son valores que SAM imprime al terminar el deploy.
+# Utiles para saber la URL de tu API sin buscarla en la consola.
+Outputs:
+  ApiUrl:
+    Description: URL de la API en produccion
+    Value: !Sub 'https://${ScrapellmApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+
+  RouterFunctionArn:
+    Description: ARN de la Lambda principal
+    Value: !GetAtt RouterFunction.Arn

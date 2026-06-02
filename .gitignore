@@ -1,0 +1,21 @@
+# Credenciales — nunca al repo
+.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# Layers compilados (son muy pesados)
+layers/playwright/bin/
+
+# OS
+.DS_Store

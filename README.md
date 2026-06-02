@@ -241,4 +241,4 @@ python authorizer_test.py
 
 ## Autor
 
-[@rvarletabio](https://github.com/rvarletabio)
+[@rvarleta](https://github.com/rvarleta)
